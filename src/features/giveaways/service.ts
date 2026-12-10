@@ -301,10 +301,11 @@ export function createGiveawayService(options: GiveawayServiceOptions): Giveaway
                     catch (cleanupError) { diagnostic({ messageId: message, code: 'cleanup-failed', error: cleanupError }); }
                     throw error;
                 }
+                if (stopped) return record;
                 return serial(message, async () => {
                     // Keep a recovery timer even when enabling the persisted message fails.
                     schedule(record);
-                    return publish(record);
+                    return publishForInteraction(record);
                 });
             })());
         },

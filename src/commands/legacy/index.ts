@@ -5,7 +5,7 @@ import {
 import petPetGif from 'pet-pet-gif';
 import type { AppContext, PrefixCommand } from '../types';
 import { menuRole } from '../../components/roles';
-import type { GiveawayService } from '../../features/giveaways/service';
+import type { GiveawayService, LocatedGiveaway } from '../../features/giveaways/service';
 import { playRps } from '../../features/rps';
 import { controlPm2, startProcess } from '../../integrations/processes';
 
@@ -189,11 +189,16 @@ export function createLegacyCommands(giveaways: GiveawayService | null): readonl
                 await reply(message, 'Usage: gstart <duration, e.g. 1h> <positive winner count> <prize, up to 256 characters>');
                 return;
             }
+            let giveaway: LocatedGiveaway;
             try {
-                await giveaways.create({ guildId: message.guildId, channelId: message.channelId, durationMs, winnerCount, prize, host: message.author.id });
+                giveaway = await giveaways.create({ guildId: message.guildId, channelId: message.channelId, durationMs, winnerCount, prize, host: message.author.id });
             } catch (error) {
                 console.error('Giveaway creation failed:', error);
                 await reply(message, 'The giveaway could not be created. Ask the operator to check the console.');
+                return;
+            }
+            if (giveaway.pendingPublish) {
+                await reply(message, `Giveaway saved (message ID \`${giveaway.message}\`), but publication is pending. Do not run \`gstart\` again for this giveaway.`);
             }
         }),
         command('patthearifin', ['petthearifin', 'arifin', 'afn'], false, 'sm patthearifin', 'I give headpats.', async (context, message) => {

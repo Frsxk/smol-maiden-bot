@@ -8,7 +8,9 @@ import type {
     GiveawayServiceOptions, GiveawayStore, GiveawayTransport, LocatedGiveaway,
 } from '../src/features/giveaways/service';
 
-import type { Client } from 'discord.js';
+import { Client, type Message, type MessageReplyOptions } from 'discord.js';
+import { createLegacyCommands } from '../src/commands/legacy';
+import { loadConfig } from '../src/config';
 import { createDiscordGiveawayTransport, giveawayCustomIds, handleGiveawayInteraction } from '../src/features/giveaways/discord';
 import type { GiveawayButtonInteraction } from '../src/features/giveaways/discord';
 const location = { guildId: 'guild', channelId: 'channel' };
@@ -419,16 +421,81 @@ test('timer rejection is contained and stop drains running tasks', async () => {
     await assert.rejects(f.service.toggleEntry(record.message, actor), userError(/stopped/));
 });
 
-test('initial publish failure keeps the deadline timer alongside the publication retry', async () => {
+function startCommand(service: ReturnType<typeof createGiveawayService>) {
+    const commands = createLegacyCommands(service);
+    const command = commands.find(entry => entry.name === 'gstart');
+    assert.ok(command);
+    const replies: MessageReplyOptions[] = [];
+    const ownerId = '111111111111111111';
+    const message = { ...location, author: { id: ownerId }, async reply(options: MessageReplyOptions) { replies.push(options); } } as unknown as Message<true>;
+    const execute = () => command.execute({
+        client: new Client({ intents: [] }), config: loadConfig({ OWNER_ID: ownerId }),
+        registry: { prefix: commands, slash: [], prefixLookup: new Map(), slashLookup: new Map() },
+        lifecycle: { track: promise => promise, registerCleanup: () => () => {} },
+    }, message, ['1h', '1', 'A prize']);
+    return { execute, replies };
+}
+
+test('gstart reports a saved giveaway with pending publication and retries the same message', async t => {
+    t.mock.method(console, 'error', () => {});
     const f = setup();
+    const command = startCommand(f.service);
     f.state.publishFailure = true;
-    await assert.rejects(f.service.create(input), infrastructureError(/publish failed/));
+    await command.execute();
     assert.equal((await f.store.get('message-1'))?.pendingPublish, true);
-    assert.deepEqual([...f.scheduler.tasks.values()].map(timer => timer.delay).sort((a, b) => a - b), [1000, 5000]);
+    assert.equal(command.replies.length, 1);
+    assert.match(command.replies[0]?.content ?? '', /saved.*publication.*pending/i);
+    assert.match(command.replies[0]?.content ?? '', /message-1/);
+    assert.match(command.replies[0]?.content ?? '', /do not run `gstart` again/i);
+    assert.ok(f.diagnostics.some(issue => issue.code === 'publish-failed' && issue.messageId === 'message-1'));
+    assert.deepEqual([...f.scheduler.tasks.values()].map(timer => timer.delay).sort((a, b) => a - b), [5000, 3_600_000]);
     f.state.publishFailure = false;
-    await f.service.start();
-    assert.equal((await f.store.get('message-1'))?.pendingPublish, false);
+    const retry = [...f.scheduler.tasks.values()].find(timer => timer.delay === 5000);
+    assert.ok(retry);
+    retry.task();
     await f.service.stop();
+    assert.equal((await f.store.get('message-1'))?.pendingPublish, false);
+    assert.deepEqual(f.published.map(record => record.message), ['message-1']);
+    assert.equal(f.store.records.size, 1);
+    assert.equal(f.state.created, 1);
+});
+
+test('gstart does not report a saved giveaway when the insert fails', async t => {
+    t.mock.method(console, 'error', () => {});
+    const f = setup();
+    const command = startCommand(f.service);
+    f.store.failInsert = true;
+    await command.execute();
+    assert.equal(command.replies.length, 1);
+    assert.match(command.replies[0]?.content ?? '', /could not be created/i);
+    assert.equal(f.store.records.size, 0);
+    assert.deepEqual(f.discarded, ['message-1']);
+    assert.equal(f.scheduler.tasks.size, 0);
+    await f.service.stop();
+});
+
+test('gstart reports a saved giveaway if shutdown begins while the insert is in flight', async t => {
+    t.mock.method(console, 'error', () => {});
+    const f = setup();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const insert = f.store.insert.bind(f.store);
+    t.mock.method(f.store, 'insert', async (record: GiveawayRecord) => {
+        started.resolve();
+        await release.promise;
+        await insert(record);
+    });
+    const command = startCommand(f.service);
+    const executing = command.execute();
+    await started.promise;
+    const stopping = f.service.stop();
+    release.resolve();
+    await Promise.all([executing, stopping]);
+    assert.equal((await f.store.get('message-1'))?.pendingPublish, true);
+    assert.equal(command.replies.length, 1);
+    assert.match(command.replies[0]?.content ?? '', /saved.*publication.*pending/i);
+    assert.equal(f.published.length, 0);
+    assert.equal(f.scheduler.tasks.size, 0);
 });
 
 test('interaction acknowledgement precedes store I/O and only success is reported after persistence', async () => {
