@@ -1,10 +1,10 @@
-import { ChannelType, EmbedBuilder, PermissionFlagsBits } from 'discord.js';
-import type { Message, TextChannel } from 'discord.js';
+import { ChannelType, EmbedBuilder, PermissionFlagsBits, Routes } from 'discord.js';
+import type { Message, TextChannel, NewsChannel } from 'discord.js';
 import type { AppContext, PrefixCommand, SlashCommand } from '../types';
 import { ownershipStore } from '../../database/ownership-store';
 import { applyChannelState, withChannelLock } from '../../features/channel-manager/channel-permissions';
 import { createManagement } from '../../features/channel-manager/management';
-import type { ManagementDependencies, ManagementInput } from '../../features/channel-manager/management';
+import type { ManagedCommand, ManagementDependencies, ManagementInput } from '../../features/channel-manager/management';
 
 export interface PinTransport {
     isPinned(id: string): Promise<boolean>;
@@ -19,23 +19,30 @@ export async function updatePin(action: 'pin' | 'unpin', id: string, transport: 
     return true;
 }
 
-export function managementInput(context: AppContext, message: Message<true>, channel: TextChannel): ManagementInput {
+export function managementInput(context: AppContext, message: Message<true>, channel: TextChannel | NewsChannel, command: ManagedCommand = 'claim'): ManagementInput {
+    const fetchFresh = async (id: string) => {
+        const fresh = await message.guild.channels.fetch(id, { force: true });
+        // Discord.js may retain the cached channel's original type even after a forced fetch.
+        const raw = await context.client.rest.get(Routes.channel(id)) as { type: ChannelType; guild_id?: string };
+        if (!fresh || !('permissionOverwrites' in fresh) || raw.guild_id !== message.guild.id) return null;
+        return { channel: fresh, type: raw.type };
+    };
     return {
         author: message.author, channel, guildId: message.guild.id, guildOwnerId: message.guild.ownerId,
         botId: context.client.user?.id ?? context.config.botClientID, config: context.config,
         authorization: async () => {
             const member = await message.guild.members.fetch({ user: message.author.id, force: true });
-            const fresh = await message.guild.channels.fetch(channel.id, { force: true });
-            if (fresh?.type !== ChannelType.GuildText) return null;
+            const fresh = await fetchFresh(channel.id);
+            if (fresh?.type !== ChannelType.GuildText && (command === 'claim' || fresh?.type !== ChannelType.GuildAnnouncement)) return null;
             return {
                 administrator: member.permissions.has(PermissionFlagsBits.Administrator),
-                manageChannels: member.permissionsIn(fresh).has(PermissionFlagsBits.ManageChannels),
+                manageChannels: member.permissionsIn(fresh.channel).has(PermissionFlagsBits.ManageChannels),
             };
         },
         botPermissions: async () => (await message.guild.members.fetchMe()).permissionsIn(channel),
         fetchChannel: async id => {
-            const fresh = await message.guild.channels.fetch(id, { force: true });
-            return fresh && 'permissionOverwrites' in fresh ? fresh : null;
+            const fresh = await fetchFresh(id);
+            return fresh ? { id: fresh.channel.id, guild: fresh.channel.guild, permissionOverwrites: fresh.channel.permissionOverwrites, type: fresh.type } : null;
         },
         fetchMember: id => message.guild.members.fetch(id),
         cachedMembers: () => message.guild.members.cache.values(),
@@ -95,8 +102,8 @@ export function createChannelManagerCommands(dependencies: ManagementDependencie
             const channel = message.channel;
             if (name === 'claim' || name === 'lock' || name === 'unlock' || name === 'whitelist' || name === 'blacklist') {
                 if (name === 'claim' && channel.isThread()) { await reply('Threads cannot be claimed. Use `sm claim` in a regular text channel.'); return; }
-                if (channel.type !== ChannelType.GuildText) { await reply('Only regular text channels can be managed.'); return; }
-                await manage(name, managementInput(context, message, channel), args); return;
+                if (channel.type !== ChannelType.GuildText && (name === 'claim' || channel.type !== ChannelType.GuildAnnouncement)) { await reply('Only regular text channels can be managed.'); return; }
+                await manage(name, managementInput(context, message, channel, name), args); return;
             }
             if ((name === 'create-channel' || name === 'upgrade') && channel.type !== ChannelType.GuildText) {
                 await reply('Only regular text channels can be managed.'); return;

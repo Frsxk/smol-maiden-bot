@@ -20,7 +20,7 @@ export interface ManagementInput {
     authorization(): Promise<{ administrator: boolean; manageChannels: boolean } | null>;
     config: Pick<BotConfig, 'ownerID' | 'embedColor' | 'embedFooterText1'>;
     botPermissions(): Promise<{ has(permission: bigint): boolean } | null>;
-    fetchChannel(id: string): Promise<PermissionChannel | null>;
+    fetchChannel(id: string): Promise<(PermissionChannel & { type: ChannelType }) | null>;
     fetchMember(id: string): Promise<ManagementMember>;
     cachedMembers(): Iterable<ManagementMember>;
     searchMembers(query: string): Promise<Iterable<ManagementMember>>;
@@ -89,7 +89,7 @@ export function createManagement(dependencies: ManagementDependencies) {
             try {
                 if (!store.isReady()) { await reply(unavailable); return; }
                 if (input.channel.isThread() && command === 'claim') { await reply('Threads cannot be claimed. Use `sm claim` in a regular text channel.'); return; }
-                if (input.channel.type !== ChannelType.GuildText || input.channel.isThread()) { await reply('Only regular text channels can be managed.'); return; }
+                if (input.channel.isThread() || (input.channel.type !== ChannelType.GuildText && (command === 'claim' || input.channel.type !== ChannelType.GuildAnnouncement))) { await reply('Only regular text channels can be managed.'); return; }
                 let authorization;
                 try { authorization = await input.authorization(); } catch { authorization = null; }
                 if (!authorization) { await reply("I couldn't verify your current membership and channel permissions. Nothing was changed; try again."); return; }
@@ -200,7 +200,7 @@ export function createManagement(dependencies: ManagementDependencies) {
         async function update(doc: OwnershipDocument, state: { locked: boolean; whitelist: string[]; blacklist: string[] }) {
             let fresh;
             try { fresh = await input.fetchChannel(input.channel.id); } catch { fresh = null; }
-            if (!fresh) { await reply("I couldn't refresh this channel's permissions from Discord. Nothing was changed; try again."); return null; }
+            if (!fresh || (fresh.type !== ChannelType.GuildText && fresh.type !== ChannelType.GuildAnnouncement)) { await reply("I couldn't refresh this channel's permissions from Discord. Nothing was changed; try again."); return null; }
             const result = await apply(fresh, doc, state, input.botId, `Channel Manager: ${command}`);
             if (!result.ok) { await reply(describeApplyFailure(result)); return null; }
             return result;

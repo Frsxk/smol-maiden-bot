@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ChannelType, Client, ClientUser, MessagePayload, PermissionFlagsBits, PermissionsBitField } from 'discord.js';
 import type { MessageReplyOptions } from 'discord.js';
-import { managementInput, prefixCommands } from '../src/commands/channel-manager';
+import { createChannelManagerCommands, managementInput, prefixCommands } from '../src/commands/channel-manager';
+import { applyChannelState, withChannelLock } from '../src/features/channel-manager/channel-permissions';
+import type { OwnershipStore } from '../src/database/ownership-store';
 import type { AppContext } from '../src/commands/types';
 import { loadConfig } from '../src/config';
 
@@ -21,7 +23,7 @@ async function fixture(type: ChannelType.GuildText | ChannelType.GuildAnnounceme
     client.user = new OfflineUser(client);
     const calls: string[] = [];
     const state = { actorPermissions: PermissionFlagsBits.ManageMessages | PermissionFlagsBits.ManageChannels | PermissionFlagsBits.Administrator,
-        botPermissions: PermissionFlagsBits.PinMessages, actorPresent: true, pinned: true };
+        botPermissions: PermissionFlagsBits.PinMessages, actorPresent: true, pinned: true, channelType: type as ChannelType };
     const apiMessage = (id: string) => ({
         id, channel_id: CHANNEL, guild_id: GUILD, author: user(ACTOR), content: 'offline', type: 0,
         timestamp, edited_timestamp: null, tts: false, mention_everyone: false,
@@ -44,7 +46,7 @@ async function fixture(type: ChannelType.GuildText | ChannelType.GuildAnnounceme
         if (route === `/guilds/${GUILD}/members/${BOT}`) return { user: user(BOT), roles: [], joined_at: timestamp };
         if (route === `/channels/${PARENT}` || route === `/channels/${CHANNEL}`) return {
             id: route === `/channels/${PARENT}` ? PARENT : CHANNEL, guild_id: GUILD, name: 'offline',
-            type: route === `/channels/${PARENT}` ? ChannelType.GuildText : type,
+            type: route === `/channels/${PARENT}` ? ChannelType.GuildText : state.channelType,
             parent_id: type === ChannelType.PublicThread || type === ChannelType.AnnouncementThread ? PARENT : null,
             owner_id: ACTOR, permission_overwrites: [],
             thread_metadata: { archived: false, auto_archive_duration: 1440, archive_timestamp: timestamp, locked: false },
@@ -136,6 +138,38 @@ test('ownership commands still reject threads before registry access', async () 
     } finally { await f.client.destroy(); }
 });
 
+test('announcement dispatch refreshes authorization and still requires ownership', async () => {
+    const f = await fixture(ChannelType.GuildAnnouncement);
+    try {
+        const store: OwnershipStore = {
+            isReady: () => true, findByChannel: async () => null, findByUser: async () => null,
+            create: async () => { throw new Error('unexpected create'); }, deleteByChannel: async () => {}, save: async () => {},
+        };
+        const commands = createChannelManagerCommands({ store, apply: applyChannelState, lock: withChannelLock });
+        const unlock = commands.find(command => command.name === 'unlock'); assert.ok(unlock);
+        await unlock.execute(f.context, f.message, []);
+        assert.match(f.replies.at(-1)?.content ?? '', /no owner/);
+        assert.ok(f.calls.includes(`GET /guilds/${GUILD}/members/${ACTOR}`));
+        assert.ok(f.calls.includes(`GET /channels/${CHANNEL}`));
+        await f.execute('claim'); assert.match(f.replies.at(-1)?.content ?? '', /Only regular text channels/);
+    } finally { await f.client.destroy(); }
+});
+
+test('authorization rejects a text claim converted to announcement and unrelated refreshed types', async () => {
+    const f = await fixture(ChannelType.GuildText);
+    try {
+        assert.equal(f.channel.type, ChannelType.GuildText);
+        if (f.channel.type !== ChannelType.GuildText) throw new Error('Expected text channel');
+        const claim = managementInput(f.context, f.message, f.channel, 'claim');
+        const unlock = managementInput(f.context, f.message, f.channel, 'unlock');
+        f.state.channelType = ChannelType.GuildAnnouncement;
+        assert.equal(await claim.authorization(), null);
+        assert.equal((await unlock.authorization())?.administrator, true);
+        f.state.channelType = ChannelType.GuildVoice;
+        assert.equal(await unlock.authorization(), null);
+    } finally { await f.client.destroy(); }
+});
+
 test('management authorization refreshes actor and channel instead of using the message member snapshot', async () => {
     const f = await fixture(ChannelType.GuildText);
     try {
@@ -146,7 +180,7 @@ test('management authorization refreshes actor and channel instead of using the 
         f.state.actorPermissions = 0n;
         assert.deepEqual(await input.authorization(), { administrator: false, manageChannels: false });
         assert.equal(f.calls.filter(call => call === `GET /guilds/${GUILD}/members/${ACTOR}`).length, 2);
-        assert.equal(f.calls.filter(call => call === `GET /channels/${CHANNEL}`).length, 2);
+        assert.equal(f.calls.filter(call => call === `GET /channels/${CHANNEL}`).length, 4);
         f.state.actorPresent = false;
         await assert.rejects(input.authorization(), /Unknown Member/);
     } finally { await f.client.destroy(); }

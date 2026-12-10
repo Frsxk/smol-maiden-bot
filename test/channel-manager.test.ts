@@ -184,6 +184,30 @@ test('claim rejects threads and non-text channels before querying', async () => 
     const f = fixture(); f.channel.isThread = () => true; await f.run('claim'); assert.match(f.text(), /Threads cannot be claimed/);
     f.channel.isThread = () => false; f.channel.type = ChannelType.GuildVoice; await f.run('claim'); assert.match(f.text(), /Only regular text channels/); assert.equal(f.state.queries, 0);
 });
+test('converted announcements retain lock, list and unlock snapshot behavior', async () => {
+    const f = fixture(); const doc = f.addDoc(); f.addMember(); f.seed(R1, ROLE, VIEW | SEND);
+    await f.run('lock'); assert.equal(doc.locked, true);
+    f.channel.type = ChannelType.GuildAnnouncement;
+    await f.run('whitelist', ['add', U2]); assert.deepEqual(doc.whitelist, [U2]);
+    await f.run('unlock'); assert.equal(doc.locked, false); assert.equal(f.view(R1, ROLE), 1);
+    assert.deepEqual(doc.viewSnapshots, []); assert.match(f.text(), /Unlocked/);
+    await f.run('lock'); assert.equal(doc.locked, true);
+    await f.run('blacklist', ['add', U2]); assert.deepEqual(doc.blacklist, [U2]);
+});
+test('announcement management retains owner and type defenses and rollback', async () => {
+    const f = fixture(); f.channel.type = ChannelType.GuildAnnouncement;
+    await f.run('claim'); assert.equal(f.state.creates, 0);
+    await f.run('unlock'); assert.match(f.text(), /no owner/);
+    const doc = f.addDoc(); f.input.author.id = U3; await f.run('lock'); assert.equal(f.writes.length, 0);
+    f.input.author.id = U1; f.state.saveError = new Error('save failed');
+    await f.run('lock'); assert.equal(doc.locked, false); assert.equal(f.writes.length, 2); assert.equal(f.cache.size, 0);
+    assert.deepEqual(doc.viewSnapshots, []); assert.match(f.text(), /previous permissions were restored/);
+});
+test('management refuses an unsupported refreshed channel before modifying permissions', async () => {
+    const f = fixture(); const doc = f.addDoc();
+    f.input.fetchChannel = async () => ({ ...f.channel, type: ChannelType.GuildVoice });
+    await f.run('lock'); assert.equal(doc.locked, false); assert.equal(f.writes.length, 0); assert.equal(f.state.saves, 0);
+});
 test('claim enforces global user ownership and channel uniqueness', async () => {
     const f = fixture(); f.addDoc({ guildId: G2, channelId: C2 }); await f.run('claim'); assert.match(f.text(), /another server/); assert.equal(f.state.creates, 0);
     const other = fixture(); other.addDoc({ userId: U3 }); await other.run('claim'); assert.match(other.text(), /already owned by/); assert.equal(other.state.creates, 0);
