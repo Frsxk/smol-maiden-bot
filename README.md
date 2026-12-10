@@ -12,7 +12,7 @@ Smol Maiden is open source under the [ISC license](./LICENSE). You can run your 
 
 - Node.js **22.12.0 or newer** and a compatible npm version. CI and Docker use Node 22.
 - A Discord bot account.
-- MongoDB for channel ownership and giveaways. Without `MONGODB`, both are unavailable; other commands can run.
+- MongoDB for channel ownership and giveaways. The bundled driver requires MongoDB Server **4.4 or newer**; the database integration was tested on MongoDB 7. Without `MONGODB`, both features are unavailable; other commands can run. If you use `MONGODB-AWS` authentication, review the [driver upgrade guide](https://www.mongodb.com/docs/drivers/node/current/reference/upgrade/) before switching. The AWS credential provider is not installed by default.
 
 Install the locked dependency graph with `npm ci`. First-party runtime code is strict TypeScript, compiled to CommonJS JavaScript in `dist/`; production does not need `tsx` or TypeScript installed.
 
