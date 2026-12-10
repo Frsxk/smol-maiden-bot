@@ -7,6 +7,8 @@ export class GiveawayUserError extends Error {
     }
 }
 
+class AmbiguousLegacyGiveaway extends GiveawayUserError {}
+
 export interface GiveawayLocation { guildId: string; channelId: string }
 export interface GiveawayEntry { userId: string; guildId: string; messageId: string }
 export interface GiveawayRequirement { type: 'none' | 'guild' | 'role'; id?: string }
@@ -45,7 +47,7 @@ export interface GiveawayMember {
 }
 export interface GiveawayTransport {
     create(location: GiveawayLocation, record: Omit<GiveawayRecord, 'message'>): Promise<string>;
-    verify(location: GiveawayLocation, messageId: string): Promise<boolean>;
+    verify(location: GiveawayLocation, messageId: string): Promise<false | 'verified' | 'legacy-open' | 'legacy-ended' | 'legacy-disabled'>;
     member(guildId: string, userId: string): Promise<GiveawayMember | null>;
     publish(record: LocatedGiveaway): Promise<void>;
     discard(location: GiveawayLocation, messageId: string): Promise<void>;
@@ -59,7 +61,7 @@ export interface CreateGiveaway extends GiveawayLocation {
     description?: string;
     requirements?: GiveawayRequirement;
 }
-export interface GiveawayDiagnostic { messageId: string; code: 'missing-location' | 'recovery-failed' | 'timer-failed' | 'cleanup-failed'; error: unknown }
+export interface GiveawayDiagnostic { messageId: string; code: 'missing-location' | 'ambiguous-legacy' | 'recovery-failed' | 'timer-failed' | 'cleanup-failed' | 'publish-failed'; error: unknown }
 export interface GiveawayScheduler {
     set(task: () => void, delayMs: number): unknown;
     clear(handle: unknown): void;
@@ -113,6 +115,7 @@ export function createGiveawayService(options: GiveawayServiceOptions): Giveaway
     const scheduler = options.scheduler ?? defaultScheduler;
     const queues = new Map<string, Promise<unknown>>();
     const timers = new Map<string, unknown>();
+    const publishRetries = new Map<string, unknown>();
     const inFlight = new Set<Promise<unknown>>();
     let stopped = false;
     let startup: Promise<GiveawayDiagnostic[]> | undefined;
@@ -154,12 +157,29 @@ export function createGiveawayService(options: GiveawayServiceOptions): Giveaway
         if (!record) throw new GiveawayUserError('Giveaway not found.');
         const location = record.guildId && record.channelId
             ? { guildId: record.guildId, channelId: record.channelId }
-            : hint ?? options.legacyLocations?.[id];
+            : options.legacyLocations?.[id] ?? hint;
         if (!location) throw new GiveawayUserError(`Giveaway ${id} needs a legacy guildId/channelId mapping, or an interaction on its original message.`);
         if (hint && (hint.guildId !== location.guildId || hint.channelId !== location.channelId)) throw new GiveawayUserError('Giveaway location does not match this message.');
-        if (!await transport.verify(location, id)) throw new GiveawayUserError('Original bot giveaway message could not be verified.');
-        const result = { ...record, ...location };
-        if (!record.guildId || !record.channelId) {
+        const state = await transport.verify(location, id);
+        if (!state) {
+            const error = new GiveawayUserError('Original bot giveaway message could not be verified.');
+            if (hint && record.completed === undefined) diagnostic({ messageId: id, code: 'recovery-failed', error });
+            throw error;
+        }
+        const result = { ...record, guildId: location.guildId, channelId: location.channelId };
+        if (record.completed === undefined) {
+            if (state === 'legacy-ended' || (state === 'legacy-disabled' && !record.entry.length && !record.entered)) {
+                result.completed = true;
+                result.pendingPublish = false;
+            } else if (state === 'legacy-open' && isActiveGiveaway(record)) {
+                result.completed = false;
+            } else {
+                const error = new AmbiguousLegacyGiveaway('Legacy giveaway state is ambiguous; the original message was left unchanged.');
+                if (hint) diagnostic({ messageId: id, code: 'ambiguous-legacy', error });
+                throw error;
+            }
+        }
+        if (record.completed === undefined || !record.guildId || !record.channelId) {
             await store.save(result);
             schedule(result);
         }
@@ -172,13 +192,40 @@ export function createGiveawayService(options: GiveawayServiceOptions): Giveaway
         if (record.requirements.type === 'guild' && (!record.requirements.id || !await transport.member(record.requirements.id, userId))) return null;
         return member;
     }
-    async function publish(record: LocatedGiveaway): Promise<LocatedGiveaway> {
+    async function publishOnce(record: LocatedGiveaway): Promise<LocatedGiveaway> {
         await transport.publish(record);
         const published = { ...record, pendingPublish: false };
         await store.save(published);
+        if (publishRetries.has(record.message)) {
+            scheduler.clear(publishRetries.get(record.message));
+            publishRetries.delete(record.message);
+        }
         return published;
     }
-    async function finish(record: LocatedGiveaway): Promise<LocatedGiveaway> {
+    async function publish(record: LocatedGiveaway): Promise<LocatedGiveaway> {
+        try { return await publishOnce(record); }
+        catch (error) {
+            const id = record.message;
+            if (!stopped && !publishRetries.has(id)) {
+                publishRetries.set(id, scheduler.set(() => {
+                    publishRetries.delete(id);
+                    void serial(id, async () => {
+                        const latest = await located(id, record);
+                        if (latest.pendingPublish) await publishOnce(latest);
+                    }).catch(error => diagnostic({ messageId: id, code: 'publish-failed', error }));
+                }, 5_000));
+            }
+            throw error;
+        }
+    }
+    async function publishForInteraction(record: LocatedGiveaway): Promise<LocatedGiveaway> {
+        try { return await publish(record); }
+        catch (error) {
+            diagnostic({ messageId: record.message, code: 'publish-failed', error });
+            return record;
+        }
+    }
+    async function saveDraw(record: LocatedGiveaway): Promise<LocatedGiveaway> {
         const candidates: string[] = [];
         const seen = new Set<string>();
         for (const entry of record.entry) {
@@ -192,7 +239,10 @@ export function createGiveawayService(options: GiveawayServiceOptions): Giveaway
         };
         await store.save(result);
         cancel(record.message);
-        return publish(result);
+        return result;
+    }
+    async function finish(record: LocatedGiveaway): Promise<LocatedGiveaway> {
+        return publish(await saveDraw(record));
     }
     async function authorize(record: LocatedGiveaway, actor: GiveawayActor, action: 'end' | 'reroll'): Promise<void> {
         const member = await transport.member(record.guildId, actor.userId);
@@ -209,13 +259,15 @@ export function createGiveawayService(options: GiveawayServiceOptions): Giveaway
             }
             try {
                 await serial(record.message, async () => {
-                    let current = await located(record.message);
-                    if (current.pendingPublish) current = await publish(current);
+                    const current = await located(record.message);
                     if (isActiveGiveaway(current) && Number(current.endTime) <= now()) await finish(current);
-                    else schedule(current);
+                    else {
+                        schedule(current);
+                        if (current.pendingPublish) await publish(current);
+                    }
                 });
             } catch (error) {
-                const issue: GiveawayDiagnostic = { messageId: record.message, code: 'recovery-failed', error };
+                const issue: GiveawayDiagnostic = { messageId: record.message, code: error instanceof AmbiguousLegacyGiveaway ? 'ambiguous-legacy' : 'recovery-failed', error };
                 issues.push(issue); diagnostic(issue);
             }
         }
@@ -267,7 +319,7 @@ export function createGiveawayService(options: GiveawayServiceOptions): Giveaway
                 const result = { ...record, entry: entries, entered: entries.length, pendingPublish: true };
                 await store.save(result);
                 schedule(result);
-                return { entered: !present, record: await publish(result) };
+                return { entered: !present, record: await publishForInteraction(result) };
             });
         },
         end(messageId: string, actor: GiveawayActor): Promise<LocatedGiveaway> {
@@ -275,10 +327,10 @@ export function createGiveawayService(options: GiveawayServiceOptions): Giveaway
                 const record = await located(messageId, actor);
                 await authorize(record, actor, 'end');
                 if (!isActiveGiveaway(record)) {
-                    if (record.pendingPublish) return publish(record);
+                    if (record.pendingPublish) return publishForInteraction(record);
                     throw new GiveawayUserError('This giveaway has already ended.');
                 }
-                return finish(record);
+                return publishForInteraction(await saveDraw(record));
             });
         },
         reroll(messageId: string, actor: GiveawayActor): Promise<LocatedGiveaway> {
@@ -287,12 +339,14 @@ export function createGiveawayService(options: GiveawayServiceOptions): Giveaway
                 await authorize(record, actor, 'reroll');
                 if (isActiveGiveaway(record)) throw new GiveawayUserError('End this giveaway before rerolling.');
                 if (record.pendingPublish) throw new GiveawayUserError('The previous result has not been published. End again or restart to retry delivery first.');
-                return finish(record);
+                return publishForInteraction(await saveDraw(record));
             });
         },
         async stop(): Promise<void> {
             stopped = true;
             for (const id of timers.keys()) cancel(id);
+            for (const handle of publishRetries.values()) scheduler.clear(handle);
+            publishRetries.clear();
             await Promise.allSettled([...inFlight]);
         },
     };

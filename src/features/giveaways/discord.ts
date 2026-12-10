@@ -1,5 +1,5 @@
 import {
-    ActionRowBuilder, ButtonBuilder, ButtonStyle, DiscordAPIError, EmbedBuilder,
+    ActionRowBuilder, ButtonBuilder, ButtonStyle, ComponentType, DiscordAPIError, EmbedBuilder,
     MessageFlags, PermissionFlagsBits,
 } from 'discord.js';
 import type { Client, InteractionDeferReplyOptions, InteractionEditReplyOptions, MessageCreateOptions, MessageEditOptions } from 'discord.js';
@@ -87,10 +87,19 @@ export function createDiscordGiveawayTransport(client: Client): GiveawayTranspor
         },
         async verify(location, messageId) {
             const target = await channel(location);
-            const message = await target.messages.fetch(messageId);
-            return message.id === messageId && message.guildId === location.guildId && message.channelId === location.channelId
-                && message.author.id === client.user?.id
-                && message.components.some(row => 'components' in row && row.components.some(component => 'customId' in component && giveawayCustomIds.some(id => id === component.customId)));
+            const message = await target.messages.fetch({ message: messageId, force: true });
+            if (message.id !== messageId || message.guildId !== location.guildId || message.channelId !== location.channelId
+                || message.author.id !== client.user?.id) return false;
+            const buttons = message.components.flatMap(row => row.type === ComponentType.ActionRow
+                ? row.components.filter(component => component.type === ComponentType.Button) : []);
+            const states = giveawayCustomIds.map(id => buttons.filter(button => button.customId === id));
+            if (states.every(matches => matches.length === 0)) return false;
+            if (!states.every(matches => matches.length === 1)) return 'verified';
+            const [enter, end, reroll] = states.map(matches => matches[0]?.disabled);
+            if (enter === false && end === false && reroll === true) return 'legacy-open';
+            if (enter === true && end === true && reroll === false) return 'legacy-ended';
+            if (enter === true && end === true && reroll === true) return 'legacy-disabled';
+            return 'verified';
         },
         async member(guildId, userId) {
             const guild = await client.guilds.fetch(guildId);
@@ -137,7 +146,8 @@ export async function handleGiveawayInteraction(interaction: GiveawayButtonInter
             const record: LocatedGiveaway = interaction.customId === 'end_giveaway'
                 ? await service.end(interaction.message.id, actor)
                 : await service.reroll(interaction.message.id, actor);
-            response = record.winners?.length ? 'The selected winners are published on the giveaway.' : 'Giveaway ended with no eligible entries.';
+            if (record.pendingPublish) response = "The draw was saved. Publication is pending; don't reroll to retry it.";
+            else response = record.winners?.length ? 'The selected winners are published on the giveaway.' : 'Giveaway ended with no eligible entries.';
         }
     } catch (error) {
         if (error instanceof GiveawayUserError) {

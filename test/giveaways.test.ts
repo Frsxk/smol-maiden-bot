@@ -8,7 +8,8 @@ import type {
     GiveawayServiceOptions, GiveawayStore, GiveawayTransport, LocatedGiveaway,
 } from '../src/features/giveaways/service';
 
-import { handleGiveawayInteraction } from '../src/features/giveaways/discord';
+import type { Client } from 'discord.js';
+import { createDiscordGiveawayTransport, giveawayCustomIds, handleGiveawayInteraction } from '../src/features/giveaways/discord';
 import type { GiveawayButtonInteraction } from '../src/features/giveaways/discord';
 const location = { guildId: 'guild', channelId: 'channel' };
 const actor = { ...location, userId: 'alice' };
@@ -73,9 +74,16 @@ function setup(extra: Partial<GiveawayServiceOptions> = {}) {
     const discarded: string[] = [];
     const diagnostics: GiveawayDiagnostic[] = [];
     const state = { time: 1000, verified: true, publishFailure: false, memberFailure: false, created: 0, createFailure: false, cleanupFailure: false };
+    const controls = giveawayCustomIds.map((customId, i) => ({ customId, type: 2, disabled: i === 2 }));
+    const client = { user: { id: 'bot' }, channels: { fetch: async () => ({
+        guildId: 'guild', isTextBased: () => true, isDMBased: () => false, isSendable: () => true,
+        messages: { fetch: async (query: string | { message: string }) => ({ ...location, id: typeof query === 'string' ? query : query.message,
+            author: { id: state.verified ? 'bot' : 'other' }, components: [{ type: 1, components: controls }] }) },
+    }) } };
+    const discordTransport = createDiscordGiveawayTransport(client as unknown as Client);
     const transport: GiveawayTransport = {
         async create() { if (state.createFailure) throw new Error('send failed'); return `message-${++state.created}`; },
-        async verify() { return state.verified; },
+        verify: (target, id) => discordTransport.verify(target, id),
         async member(guildId, id) { if (state.memberFailure) throw new Error('member fetch failed'); return members.get(`${guildId}:${id}`) ?? null; },
         async publish(record) {
             if (state.publishFailure) throw new Error('publish failed');
@@ -86,7 +94,7 @@ function setup(extra: Partial<GiveawayServiceOptions> = {}) {
     };
     const service = createGiveawayService({ store, transport, scheduler, now: () => state.time,
         randomIndex: () => 0, diagnostic: issue => diagnostics.push(issue), ...extra });
-    return { service, store, scheduler, members, published, discarded, diagnostics, state };
+    return { service, store, scheduler, members, published, discarded, diagnostics, state, controls };
 }
 
 test('creation validates explicit values before sending or persisting', async () => {
@@ -256,6 +264,42 @@ test('startup resumes future records and completes overdue mapped records immedi
     assert.equal(f.scheduler.tasks.size, 0);
 });
 
+test('published legacy outcomes survive startup and lazy discovery without a new draw', async () => {
+    for (const startup of [true, false]) for (const hasEntries of [true, false]) {
+        const f = setup({ randomIndex: () => assert.fail('unexpected draw') });
+        const entry = hasEntries ? [{ messageId: 'old', guildId: 'guild', userId: 'alice' }] : [];
+        await f.store.insert(oldRecord({ ...(startup ? location : {}), endTime: '500', entry, entered: entry.length }));
+        for (const button of f.controls) button.disabled = !(hasEntries && button.customId === 'reroll_giveaway');
+        const issues = await f.service.start();
+        if (startup) assert.deepEqual(issues, []);
+        else assert.equal(issues[0]?.code, 'missing-location');
+        await assert.rejects(f.service.end('old', host), userError(/already ended/));
+        const saved = await f.store.get('old');
+        assert.equal(saved?.completed, true);
+        assert.equal(saved?.guildId, location.guildId);
+        assert.equal(saved?.winners, undefined);
+        assert.equal(f.published.length, 0);
+        assert.equal(f.scheduler.tasks.size, 0);
+        await f.service.stop();
+    }
+});
+
+test('ambiguous legacy controls leave even location unmigrated and report the problem', async () => {
+    const f = setup({ legacyLocations: { old: location } });
+    const old = oldRecord({ endTime: '500' });
+    await f.store.insert(old);
+    f.controls.pop();
+    assert.equal((await f.service.start())[0]?.code, 'ambiguous-legacy');
+    const count = f.diagnostics.length;
+    await assert.rejects(f.service.end('old', host), userError(/legacy/i));
+    assert.ok(f.diagnostics.length > count);
+    assert.equal(f.diagnostics.at(-1)?.code, 'ambiguous-legacy');
+    assert.deepEqual(await f.store.get('old'), old);
+    assert.equal(f.published.length, 0);
+    assert.equal(f.scheduler.tasks.size, 0);
+    await f.service.stop();
+});
+
 test('long timers reschedule instead of ending early', async () => {
     const f = setup();
     const record = await f.service.create({ ...input, durationMs: 3_000_000_000 });
@@ -306,7 +350,9 @@ test('publication failure persists winners for retry without falsely claiming co
     const record = await f.service.create(input);
     await f.service.toggleEntry(record.message, actor);
     f.state.publishFailure = true;
-    await assert.rejects(f.service.end(record.message, host), infrastructureError(/publish failed/));
+    const acknowledged = await f.service.end(record.message, host);
+    assert.equal(acknowledged.pendingPublish, true);
+    assert.deepEqual(acknowledged.winners, ['alice']);
     const pending = await f.store.get(record.message);
     assert.equal(pending?.completed, true);
     assert.equal(pending?.pendingPublish, true);
@@ -326,6 +372,28 @@ test('startup retries persisted completed publication, but never rerolls it', as
     assert.equal(f.scheduler.tasks.size, 0);
     assert.equal((await f.store.get('old'))?.pendingPublish, false);
     await f.service.stop();
+});
+
+test('failed reroll publication confirms the saved draw and retries the same winners once', async () => {
+    let draws = 0;
+    const f = setup({ randomIndex: () => { draws++; return 0; } });
+    await f.store.insert(oldRecord({ ...location, completed: true, winners: ['bob'], winCount: 1,
+        entry: [{ userId: 'alice', guildId: location.guildId, messageId: 'old' }], entered: 1 }));
+    const replies: string[] = [];
+    f.state.publishFailure = true;
+    await handleGiveawayInteraction({ ...location, customId: 'reroll_giveaway', user: { id: host.userId },
+        message: { id: 'old' }, async deferReply() {}, async editReply(options) { replies.push(options.content ?? ''); } }, f.service);
+    assert.match(replies[0] ?? '', /draw was saved.*publication is pending/i);
+    assert.doesNotMatch(replies[0] ?? '', /try again/i);
+    assert.equal(draws, 1);
+    assert.deepEqual((await f.store.get('old'))?.winners, ['alice']);
+    assert.equal((await f.store.get('old'))?.pendingPublish, true);
+    f.state.publishFailure = false;
+    f.scheduler.fire();
+    await f.service.stop();
+    assert.equal(draws, 1);
+    assert.deepEqual(f.published.map(record => record.winners), [['alice']]);
+    assert.equal((await f.store.get('old'))?.pendingPublish, false);
 });
 
 test('member-fetch failures abort selection instead of silently treating members as absent', async () => {
@@ -351,12 +419,12 @@ test('timer rejection is contained and stop drains running tasks', async () => {
     await assert.rejects(f.service.toggleEntry(record.message, actor), userError(/stopped/));
 });
 
-test('initial publish failure leaves a recoverable saved record and running timer', async () => {
+test('initial publish failure keeps the deadline timer alongside the publication retry', async () => {
     const f = setup();
     f.state.publishFailure = true;
     await assert.rejects(f.service.create(input), infrastructureError(/publish failed/));
     assert.equal((await f.store.get('message-1'))?.pendingPublish, true);
-    assert.equal(f.scheduler.tasks.size, 1);
+    assert.deepEqual([...f.scheduler.tasks.values()].map(timer => timer.delay).sort((a, b) => a - b), [1000, 5000]);
     f.state.publishFailure = false;
     await f.service.start();
     assert.equal((await f.store.get('message-1'))?.pendingPublish, false);
@@ -394,6 +462,60 @@ test('interaction acknowledgement precedes store I/O and only success is reporte
     assert.equal(await handleGiveawayInteraction(ignored, f.service), false);
     assert.equal(events.length, count);
     await f.service.stop();
+});
+
+test('saved entry is acknowledged on edit failure and only publication is retried', async () => {
+    const f = setup();
+    const record = await f.service.create({ ...input, durationMs: 86_400_000 });
+    f.state.publishFailure = true;
+    const replies: string[] = [];
+    await handleGiveawayInteraction({ customId: 'enter_giveaway', ...location, user: { id: 'alice' }, message: { id: record.message },
+        async deferReply() {}, async editReply(options) { replies.push(options.content ?? ''); },
+    }, f.service);
+    assert.deepEqual(replies, ['You entered the giveaway.']);
+    assert.equal((await f.store.get(record.message))?.pendingPublish, true);
+    f.state.publishFailure = false;
+    const retry = [...f.scheduler.tasks].find(([, timer]) => timer.delay < 86_400_000);
+    assert.ok(retry);
+    f.scheduler.tasks.delete(retry[0]);
+    retry[1].task();
+    await f.service.stop();
+    assert.deepEqual(f.published.at(-1)?.entry.map(e => e.userId), ['alice']);
+    assert.equal((await f.store.get(record.message))?.pendingPublish, false);
+});
+
+test('failed recovery edit retries the durable result a bounded number of times', async () => {
+    const f = setup({ randomIndex: () => assert.fail('unexpected draw') });
+    await f.store.insert(oldRecord({ ...location, completed: true, winners: ['alice'], pendingPublish: true }));
+    f.state.publishFailure = true;
+    await f.service.start();
+    assert.equal(f.scheduler.tasks.size, 1);
+    for (let attempt = 0; attempt < 5 && f.scheduler.tasks.size; attempt++) {
+        f.scheduler.fire();
+        await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.equal(f.scheduler.tasks.size, 0);
+    const saved = await f.store.get('old');
+    assert.deepEqual(saved?.winners, ['alice']);
+    assert.equal(saved?.pendingPublish, true);
+    await f.service.stop();
+});
+
+test('a lazy open overdue giveaway is drawn once even when its timer edit needs retry', async () => {
+    let draws = 0;
+    const f = setup({ randomIndex: () => { draws++; return 0; } });
+    await f.store.insert(oldRecord({ endTime: '500', entry: [{ messageId: 'old', guildId: 'guild', userId: 'alice' }], entered: 1 }));
+    await assert.rejects(f.service.toggleEntry('old', actor), userError(/ended/));
+    f.state.publishFailure = true;
+    f.scheduler.fire();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal((await f.store.get('old'))?.pendingPublish, true);
+    f.state.publishFailure = false;
+    f.scheduler.fire();
+    await f.service.stop();
+    assert.equal(draws, 1);
+    assert.deepEqual(f.published.map(record => record.winners), [['alice']]);
+    assert.equal((await f.store.get('old'))?.pendingPublish, false);
 });
 
 test('stop waits for outstanding persistence and then rejects further work', async () => {
