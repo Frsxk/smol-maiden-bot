@@ -29,7 +29,7 @@ Canvas needs a compatible native binary or your platform's [build dependencies](
 
 1. Create an application and bot in the [Discord Developer Portal](https://discord.com/developers/applications).
 2. Under **Bot**, enable **Server Members Intent** and **Message Content Intent**. These are privileged intents; larger/verified bots may need Discord approval. The client requests `Guilds`, `GuildMessages`, `MessageContent`, and `GuildMembers`, not Presence Intent.
-3. Invite the bot using `bot` and `applications.commands`. Grant **View Channel**, **Send Messages**, **Read Message History**, **Embed Links**, and **Attach Files** as needed. Channel overwrites and role menus need **Manage Roles**; moving/creating channels needs **Manage Channels**. Pinning needs the bot's current **Pin Messages** permission and **Add Reactions** for its confirmation.
+3. Invite the bot using `bot` and `applications.commands`. Grant **View Channel**, **Send Messages**, **Read Message History**, **Embed Links**, and **Attach Files** as needed. Bulk channel overwrite updates need both **Manage Channels** and **Manage Roles**. Role menus need **Manage Roles**; moving or creating channels needs **Manage Channels**. Pinning needs **Pin Messages** and uses **Add Reactions** for confirmation.
 4. Edit `.env` using [`.env.example`](./.env.example). Set `TOKEN`, your application's `BOT_CLIENT_ID`, and your trusted operator's `OWNER_ID`. Keep the space in `BOT_PREFIX="sm "`. Configure the guild mappings below before moving an existing deployment.
 5. Build and start:
 

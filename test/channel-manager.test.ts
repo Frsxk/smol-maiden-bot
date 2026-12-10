@@ -57,7 +57,7 @@ function fixture() {
         async save(doc) { await doc.save(); },
     };
     const members = new Map<string, ManagementMember>();
-    const botPermissions = new Set<bigint>([VIEW, SEND, PermissionFlagsBits.ManageRoles]);
+    const botPermissions = new Set<bigint>([VIEW, SEND, PermissionFlagsBits.ManageRoles, PermissionFlagsBits.ManageChannels]);
     const authorization = { administrator: false, manageChannels: true };
     const input: ManagementInput = {
         author: { id: U1, username: 'tester' }, channel, guildId: G1, guildOwnerId: OWNER, botId: BOT,
@@ -277,6 +277,17 @@ test('command queue spans registry read, Discord refresh, modify, apply and save
     f.input.fetchChannel = async () => { fetches++; if (fetches === 1) { started.resolve(); await gate.promise; } return f.channel; };
     const first = f.run('whitelist', ['add', U2]); await started.promise; const second = f.run('whitelist', ['add', U3]);
     assert.equal(f.state.queries, 1); gate.resolve(); await Promise.all([first, second]); assert.deepEqual(doc.whitelist, [U2, U3]); assert.equal(f.state.saves, 2);
+});
+
+test('claim refuses bots without Manage Channels before accessing the registry', async () => {
+    const f = fixture();
+    f.botPermissions.delete(PermissionFlagsBits.ManageChannels);
+
+    await f.run('claim');
+
+    assert.match(f.text(), /Manage Channels/);
+    assert.equal(f.state.queries, 0);
+    assert.equal(f.state.creates, 0);
 });
 
 test('queued administrator unlock and Manage Channels claim resolve authorization after admission', async () => {

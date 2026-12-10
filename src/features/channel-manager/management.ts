@@ -66,7 +66,7 @@ export async function resolveTarget(input: ManagementInput, arg?: string, option
 
 export function describeApplyFailure(result: Exclude<ApplyResult, { ok: true }>): string {
     switch (result.code) {
-        case 'DISCORD_UPDATE_FAILED': return 'Discord rejected the permission update. Check that I have Manage Roles in this channel and try again.';
+        case 'DISCORD_UPDATE_FAILED': return 'Discord rejected the permission update. Check that I have Manage Channels and Manage Roles in this channel and try again.';
         case 'SAVE_FAILED': return 'Discord was updated but saving the channel state failed. The previous permissions were restored; nothing was saved.';
         case 'SAVE_FAILED_ROLLBACK_FAILED': return "Discord was updated but saving the state failed, and restoring the previous permissions also failed. Recheck this channel's permissions manually.";
         default: return 'The channel state could not be applied because the channel or registry entry is not usable.';
@@ -100,6 +100,7 @@ export function createManagement(dependencies: ManagementDependencies) {
                     if (!permissions) { await reply("I couldn't check my permissions in this channel. Try again in a moment."); return; }
                     const required: readonly (readonly [string, bigint])[] = [
                         ['View Channel', PermissionFlagsBits.ViewChannel], ['Send Messages', PermissionFlagsBits.SendMessages], ['Manage Roles', PermissionFlagsBits.ManageRoles],
+                        ['Manage Channels', PermissionFlagsBits.ManageChannels],
                     ];
                     const missing = required.filter(([, bit]) => !permissions.has(bit)).map(([name]) => name);
                     if (missing.length) { await reply(`I need ${missing.join(', ')} in this channel before it can be claimed.`); return; }
