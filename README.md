@@ -30,7 +30,7 @@ Canvas needs a compatible native binary or your platform's [build dependencies](
 1. Create an application and bot in the [Discord Developer Portal](https://discord.com/developers/applications).
 2. Under **Bot**, enable **Server Members Intent** and **Message Content Intent**. These are privileged intents; larger/verified bots may need Discord approval. The client requests `Guilds`, `GuildMessages`, `MessageContent`, and `GuildMembers`, not Presence Intent.
 3. Invite the bot using `bot` and `applications.commands`. Grant **View Channel**, **Send Messages**, **Read Message History**, **Embed Links**, and **Attach Files** as needed. Bulk channel overwrite updates need both **Manage Channels** and **Manage Roles**. Role menus need **Manage Roles**; moving or creating channels needs **Manage Channels**. Pinning needs **Pin Messages** and uses **Add Reactions** for confirmation.
-4. Edit `.env` using [`.env.example`](./.env.example). Set `TOKEN`, your application's `BOT_CLIENT_ID`, and your trusted operator's `OWNER_ID`. Keep the space in `BOT_PREFIX="sm "`. Configure the guild mappings below before moving an existing deployment.
+4. Edit `.env` using [`.env.example`](./.env.example). Set `TOKEN`, your application's `BOT_CLIENT_ID`, and your trusted operator's Discord user ID in `OWNER_ID`. Startup rejects a missing or invalid owner ID before contacting MongoDB or Discord. Copy any custom owner, prefix, or embed settings from your old `config.js` into the corresponding environment variables. Keep the space in `BOT_PREFIX="sm "`. Configure the guild mappings below before moving an existing deployment.
 5. Build and start:
 
    ```sh
@@ -92,7 +92,7 @@ Run these commands inside the channel you want to manage. Ownership is stored by
 - `sm blacklist add <user>` denies a member access whether the channel is locked or unlocked. It also removes that member from the whitelist.
 - `sm blacklist remove <user>` removes the blacklist restriction. It does not whitelist the member or override the channel's other access rules.
 
-The channel owner, server administrators, and configured bot owner can run the four management commands. Claiming still requires the caller's **Manage Channels** permission. `create-channel` remains bot-owner-only; it does not assign ownership automatically.
+The channel owner, server administrators, and configured bot owner can run the four management commands. If an owned text channel is converted to an announcement channel, they can still manage it and restore its previous permissions. New claims require a regular text channel and the caller's **Manage Channels** permission. `create-channel` remains bot-owner-only; it does not assign ownership automatically.
 
 Queued ownership commands refresh the caller's membership and channel permissions after acquiring the channel lock. A revoked permission or failed lookup prevents the operation; permissions from the original message are not reused.
 
@@ -187,7 +187,9 @@ The complete previous Loli's Fantasy mapping is below. Verify all IDs and curren
 
 Existing `role-<roleId>` buttons remain routed, but their roles must appear in that guild's configured menus. Roles must be safe, unmanaged, and below the bot's highest role. Giveaway IDs `enter_giveaway`, `end_giveaway`, and `reroll_giveaway` remain supported. End/reroll requires **Administrator** or **Manage Events**; IDs alone never authorize an action.
 
-Giveaways retain model `Giveaway-System` and collection `giveaway-systems`, including old entry and requirement fields. Additive fields record `guildId`, `channelId`, `completed`, `winners`, and `pendingPublish`. Old records have no location: set `GIVEAWAY_LOCATIONS_JSON` to a message-ID-to-location object, for example `{"MESSAGE_ID":{"guildId":"835368931300474911","channelId":"CHANNEL_ID"}}`, using actual numeric snowflakes. Inventory every active old message before cutover. The bot verifies original messages, resumes timers, completes overdue giveaways, and retries pending result publication on recovery without choosing new winners. Unmapped/inaccessible records are retained with diagnostics, not guessed by scanning channels. An interaction on a verified original message can recover its location, but is not a substitute for mapping all active timers.
+Giveaways retain model `Giveaway-System` and collection `giveaway-systems`, including old entry and requirement fields. Additive fields record `guildId`, `channelId`, `completed`, `winners`, and `pendingPublish`. Old records have no location: set `GIVEAWAY_LOCATIONS_JSON` to a message-ID-to-location object, for example `{"MESSAGE_ID":{"guildId":"835368931300474911","channelId":"CHANNEL_ID"}}`, using actual numeric snowflakes. Before cutover, inventory old records and compare them with their original messages. A past end time does not prove that the old bot published a result.
+
+The bot checks the original message controls before adopting a legacy giveaway. It preserves published results, finishes verified open giveaways whose deadline passed, and leaves ambiguous or inaccessible messages unchanged with a diagnostic. An interaction on a verified original message can recover its location, but it does not replace mapping active timers. If a Discord edit fails after saving an entry or a result, the bot retries publication separately. Startup can retry a still-pending publication without repeating the entry change or drawing new winners.
 
 Other settings are listed in `.env.example`: `BLOCKED_CHANNEL_IDS`/`BLOCKED_USER_IDS` are JSON arrays, `PET_USER_ID` controls the GIF target, and `EMBED_COLOR`/footer variables preserve the pink replies. Empty arrays explicitly clear the original block lists.
 
@@ -210,10 +212,10 @@ The calculator shares mathjs evaluation behind bounded expressions/output and a 
 ## Deployment and rollback
 
 1. Obtain operator approval for live staging. Offline acceptance does not prove Discord permissions, role hierarchy, real MongoDB indexes, or login behavior. Test with a non-admin development-guild account.
-2. Save the old image/artifact, configuration, current slash payload, protected database backup, and Discord permission-overwrite snapshots. Check restore access. Inventory legacy giveaways and apply the explicit guild/location mappings above.
+2. Save the old image/artifact, configuration, protected database backup, and Discord permission-overwrite snapshots. Export the existing global slash-command definitions even for a guild-only rollout, plus the definitions for each guild you plan to change. Check restore access. Inventory legacy giveaways and apply the explicit guild/location mappings above.
 3. Build the new image. Stop the old instance and drain its operations before starting the new one. Locks/queues are in-process: run exactly one process per token/database, never a rolling overlap.
 4. Stage commands guild-first, review any bulk overwrite, and apply only with explicit approval. Start the new image and inspect database/login/recovery logs and representative commands.
-5. To roll back, stop the new instance first, restore the old artifact/configuration, and explicitly restore changed slash payloads. Additive database fields do not require dropping existing records; do not overwrite legitimate new ownership writes with an old dump blindly.
+5. To roll back, stop the new instance first and restore the old artifact/configuration. The JavaScript bot bulk-replaces global slash commands on startup. Disable that behavior in the rollback artifact before restoring the saved global definitions, or restore and verify the global definitions after the legacy startup write and after any subsequent restart. Restore and verify the changed guild definitions separately. Additive database fields do not require dropping existing records; preserve legitimate new ownership writes.
 6. Reverting code or MongoDB cannot automatically undo Discord permission changes. Reconcile failed permission rollbacks from snapshots. The old giveaway helper had broken recovery/timer behavior: reconcile active/completed/pending-publication records explicitly before returning to it, rather than assuming old code can resume them correctly.
 
 ## Dependencies and known limits
