@@ -124,6 +124,19 @@ test('initial acknowledgement failure propagates without service work or a secon
     assert.deepEqual(f.replies, []);
 });
 
+test('a legacy prize uses its full field text even when the description has to shrink', () => {
+    const winners = Array.from({ length: 100 }, (_, i) => String(i).padStart(20, '1'));
+    for (const prize of ['p'.repeat(1024), `${'p'.repeat(1023)}🎁${'q'.repeat(1300)}`]) {
+        const [embed] = createGiveawayPresentation({ ...record, prize, description: 'd'.repeat(4096), completed: true, winners }).embeds;
+        assert.ok(embed);
+        const fields = embed.toJSON().fields?.filter(field => field.name.startsWith('Prize')) ?? [];
+        assert.equal(fields.map(field => field.value).join(''), prize);
+        assert.ok(fields.every(field => field.value.length <= 1024 && !/[\uD800-\uDBFF]$/.test(field.value)));
+        assert.ok(embed.length <= 6000);
+    }
+    assert.equal(createGiveawayPresentation(record).embeds[0]?.toJSON().title, record.prize);
+});
+
 test('maximum-size giveaway renders every winner within field and total embed limits', () => {
     const winners = Array.from({ length: 100 }, (_, index) => `10000000000000000${String(index).padStart(3, '0')}`);
     const output = createGiveawayPresentation({

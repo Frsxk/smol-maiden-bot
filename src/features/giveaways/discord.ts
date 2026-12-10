@@ -18,12 +18,38 @@ export interface GiveawayButtonInteraction {
     editReply(options: InteractionEditReplyOptions): Promise<unknown>;
 }
 
+function textPrefix(text: string, limit: number): string {
+    const prefix = text.slice(0, limit);
+    return /[\uD800-\uDBFF]$/.test(prefix) ? prefix.slice(0, -1) : prefix;
+}
+
+function addLegacyPrizeFields(embed: EmbedBuilder, prize: string): void {
+    let remaining = prize;
+    let label = 'Prize';
+    while (remaining.length) {
+        const available = 6000 - embed.length - label.length;
+        if (available <= 0) break;
+        const limit = Math.min(1024, available);
+        if (remaining.length > limit && available <= 1024) {
+            embed.addFields({ name: label, value: `${textPrefix(remaining, limit - 1)}…` });
+            break;
+        }
+        const chunk = textPrefix(remaining, limit);
+        if (!chunk) break;
+        embed.addFields({ name: label, value: chunk });
+        remaining = remaining.slice(chunk.length);
+        label = 'Prize (continued)';
+    }
+}
+
 export function createGiveawayPresentation(record: GiveawayRecord, preparing = false) {
     const completed = record.completed === true || record.endTime === null;
-    const embed = new EmbedBuilder().setTitle(record.prize).setDescription(record.description || null)
-        .addFields({ name: 'Host', value: `<@${record.host}>`, inline: true },
-            { name: 'Entries', value: String(record.entered), inline: true },
-            { name: 'Winners', value: String(record.winCount), inline: true });
+    const embed = new EmbedBuilder();
+    if (record.prize.length <= 256) embed.setTitle(record.prize);
+
+    embed.addFields({ name: 'Host', value: `<@${record.host}>`, inline: true },
+        { name: 'Entries', value: String(record.entered), inline: true },
+        { name: 'Winners', value: String(record.winCount), inline: true });
     if (completed) {
         embed.setFooter({ text: 'Giveaway ended' });
         const winners = record.winners ?? [];
@@ -36,6 +62,10 @@ export function createGiveawayPresentation(record: GiveawayRecord, preparing = f
         if (record.requirements.type !== 'none') embed.addFields({ name: 'Requirement', value: record.requirements.type === 'role' ? `Role <@&${record.requirements.id}>` : `Membership in server ${record.requirements.id}` });
         embed.setFooter({ text: preparing ? 'Saving giveaway. Entry opens after it is saved.' : 'Press Enter / leave to toggle your entry.' });
     }
+    if (record.prize.length > 256) addLegacyPrizeFields(embed, record.prize);
+    const available = Math.min(4096, 6000 - embed.length);
+    if (record.description && available > 0) embed.setDescription(record.description.length <= available
+        ? record.description : `${textPrefix(record.description, available - 1)}…`);
     const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder().setCustomId('enter_giveaway').setLabel('Enter / leave').setStyle(ButtonStyle.Primary).setDisabled(preparing || completed),
         new ButtonBuilder().setCustomId(completed ? 'reroll_giveaway' : 'end_giveaway').setLabel(completed ? 'Reroll' : 'End giveaway').setStyle(ButtonStyle.Secondary).setDisabled(preparing),
