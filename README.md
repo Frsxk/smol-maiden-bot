@@ -114,7 +114,7 @@ The default prefix is `sm `, including the space. `sm help <command>` shows a co
 - `sm ping` (`pong`, `latency`): bot latency.
 - `sm avatar [user]` (`av`, `profile`, `pfp`): user and server avatars.
 - `sm calc <expression>` (`calculate`, `c`): evaluate an expression with mathjs.
-- `sm time <format> [message]`: turn a message timestamp into Discord timestamp markup. See the command help for accepted formats.
+- `sm time <format> [message]`: turn a timestamp from a message in this channel into Discord timestamp markup. See the command help for accepted formats.
 
 Slash commands: `/help`, `/ping`, `/calc`.
 

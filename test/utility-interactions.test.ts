@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Client } from 'discord.js';
-import type { APIEmbed, InteractionEditReplyOptions, InteractionReplyOptions, MessageReplyOptions } from 'discord.js';
+import { Client, MessageReferenceType } from 'discord.js';
+import type { APIEmbed, InteractionEditReplyOptions, InteractionReplyOptions, Message, MessageReplyOptions } from 'discord.js';
+import { prefixCommands as utilityCommands } from '../src/commands/utility';
 import { executePrefixHelp, executeSlashHelp, executeSlashPing, prefixCommands, slashCommands } from '../src/commands/bot';
 import type { HelpMessage, HelpInteraction, PingInteraction } from '../src/commands/bot';
 import type { AppContext, PrefixCommand } from '../src/commands/types';
@@ -114,6 +115,61 @@ test('slash ping acknowledges exactly once, fetches the acknowledged response an
     assert.deepEqual(calls, ['reply', 'fetch', 'edit']);
     assert.equal(edits[0]?.content, null);
     assert.equal(embedOf(edits[0]).fields?.find(field => field.name === 'Time')?.value, '42ms');
+});
+
+const TIME_GUILD = '111111111111111111';
+const TIME_CHANNEL = '222222222222222222';
+const TIME_TARGET = '333333333333333333';
+const OTHER_CHANNEL = '444444444444444444';
+
+function timeFixture(reference: Message['reference'] = null) {
+    const command = utilityCommands.find(entry => entry.name === 'time');
+    assert.ok(command);
+    const reads: string[] = [];
+    const replies: MessageReplyOptions[] = [];
+    const source = { createdTimestamp: 1042 };
+    const message = {
+        guildId: TIME_GUILD, channelId: TIME_CHANNEL, reference,
+        guild: { channels: { async fetch() {
+            reads.push('guild channel lookup');
+            return { isTextBased: () => true, messages: { async fetch() { reads.push('other message lookup'); return source; } } };
+        } } },
+        channel: { messages: { async fetch(id: string) { reads.push(id); return source; } } },
+        async fetchReference() { reads.push('reference lookup'); return source; },
+        async reply(options: MessageReplyOptions) { replies.push(options); },
+    } as unknown as Message<true>;
+    return { reads, replies, execute: (args: string[]) => command.execute(context(), message, args) };
+}
+
+test('time rejects a link to a different channel without looking it up', async () => {
+    const f = timeFixture();
+    await f.execute(['R', `https://discord.com/channels/${TIME_GUILD}/${OTHER_CHANNEL}/${TIME_TARGET}`]);
+    assert.deepEqual(f.reads, []);
+    assert.equal(f.replies.length, 1);
+    assert.match(embedOf(f.replies[0]!).fields?.[0]?.value ?? '', /this channel/i);
+});
+
+test('time rejects a reference to a different channel without looking it up', async () => {
+    const f = timeFixture({ type: MessageReferenceType.Default, guildId: TIME_GUILD, channelId: OTHER_CHANNEL, messageId: TIME_TARGET });
+    await f.execute(['R']);
+    assert.deepEqual(f.reads, []);
+    assert.equal(f.replies.length, 1);
+    assert.match(embedOf(f.replies[0]!).fields?.[0]?.value ?? '', /this channel/i);
+});
+
+test('time resolves same-channel links, IDs and replies from the current message manager', async () => {
+    const cases = [
+        { reference: null, args: ['R', `https://discord.com/channels/${TIME_GUILD}/${TIME_CHANNEL}/${TIME_TARGET}`] },
+        { reference: null, args: ['R', TIME_TARGET] },
+        { reference: { type: MessageReferenceType.Default, guildId: TIME_GUILD, channelId: TIME_CHANNEL, messageId: TIME_TARGET }, args: ['R'] },
+    ];
+    for (const { reference, args } of cases) {
+        const f = timeFixture(reference);
+        await f.execute(args);
+        assert.deepEqual(f.reads, [TIME_TARGET]);
+        assert.equal(f.replies.length, 1);
+        assert.equal(embedOf(f.replies[0]!).fields?.find(field => field.name === 'Result:')?.value, '<t:1:R>');
+    }
 });
 
 test('slash ping never retries acknowledgement after a response failure', async () => {

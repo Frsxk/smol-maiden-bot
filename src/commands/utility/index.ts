@@ -141,16 +141,19 @@ class TimestampInputError extends Error {}
 
 const time: PrefixCommand = {
     name: 'time', aliases: [], usage: 'sm time (model) (message)', category: 'Utility',
-    description: "Turn a message's timestamp into a Discord timestamp you can copy. Available formats: t, T, d, D, f, F, R (or r). Reply to a message, provide its ID or link, or use now.", ownerOnly: false,
+    description: "Turn a message's timestamp into a Discord timestamp you can copy. Reply to a message in this channel, give its ID or link, or use now. Formats: t, T, d, D, f, F, R (or r).", ownerOnly: false,
     async execute(context, message, args): Promise<void> {
         const format = args[0] === 'r' ? 'R' : args[0];
         let timestamp: number;
         try {
             if (!format || !['t', 'T', 'd', 'D', 'f', 'F', 'R'].includes(format)) throw new TimestampInputError(`Pick a format first: t, T, d, D, f, F, or R. See \`${context.config.botPrefix} help time\` for the list.`);
-            const reference = message.reference?.messageId;
+            const reference = message.reference;
             const target = args[1];
-            if (reference) {
-                const referenced = await message.fetchReference();
+            if (reference?.messageId) {
+                if (reference.channelId !== message.channelId || (reference.guildId && reference.guildId !== message.guildId)) {
+                    throw new TimestampInputError('Reply to a message in this channel.');
+                }
+                const referenced = await message.channel.messages.fetch(reference.messageId);
                 timestamp = Math.floor(referenced.createdTimestamp / 1000);
             } else if (target?.toLowerCase() === 'now') {
                 timestamp = Math.floor(Date.now() / 1000);
@@ -160,13 +163,13 @@ const time: PrefixCommand = {
             } else if (target) {
                 const match = /^https:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/channels\/(\d{17,20})\/(\d{17,20})\/(\d{17,20})\/?$/.exec(target);
                 const [, guildId, channelId, messageId] = match ?? [];
-                if (guildId !== message.guildId || !channelId || !messageId) throw new TimestampInputError('Give a message link from this server, a message ID, or now.');
-                const channel = await message.guild.channels.fetch(channelId);
-                if (!channel?.isTextBased()) throw new TimestampInputError("I couldn't read that message's channel.");
-                const source = await channel.messages.fetch(messageId);
+                if (guildId !== message.guildId || channelId !== message.channelId || !messageId) {
+                    throw new TimestampInputError('Give a message link or ID from this channel, or use now.');
+                }
+                const source = await message.channel.messages.fetch(messageId);
                 timestamp = Math.floor(source.createdTimestamp / 1000);
             } else {
-                throw new TimestampInputError('Reply to a message, give a message ID or link, or use now.');
+                throw new TimestampInputError('Reply to a message in this channel, give its ID or link, or use now.');
             }
         } catch (error) {
             if (!(error instanceof TimestampInputError) && !unknownEntity(error, 10008) && !unknownEntity(error, 10003) && !unknownEntity(error, 50001) && !unknownEntity(error, 50013)) throw error;
