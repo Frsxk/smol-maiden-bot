@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { loadConfig } from '../src/config';
+import { loadConfig as loadRuntimeConfig } from '../src/config';
 import type { Environment } from '../src/config';
 
 const guildId = '111111111111111111';
@@ -9,6 +9,18 @@ const channelId = '333333333333333333';
 const categoryId = '444444444444444444';
 const roleId = '555555555555555555';
 const messageId = '666666666666666666';
+
+function loadConfig(env: Environment) {
+    return loadRuntimeConfig({ OWNER_ID: guildId, ...env });
+}
+
+test('owner must be explicitly configured as a valid snowflake', () => {
+    for (const value of [undefined, '', ' \t', 'invalid', ` ${guildId}`, `${guildId} `]) {
+        assert.throws(() => loadRuntimeConfig({ OWNER_ID: value }), /Invalid configuration: OWNER_ID/);
+    }
+    assert.equal(loadConfig({ OWNER_ID: guildId }).ownerID, guildId);
+    assert.equal(loadConfig({ OWNER_ID: guildId }).botClientID, '953610843692617788');
+});
 
 function rejectsConfig(env: Environment, field: string, secrets: readonly string[] = []): void {
     assert.throws(() => loadConfig(env), (error: unknown) => {

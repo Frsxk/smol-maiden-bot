@@ -1,11 +1,12 @@
 import { config as loadDotenv } from 'dotenv';
-import { createApplication, describeRuntimeError, parseGiveawayLocations } from './app';
+import { createApplication, describeRuntimeError, parseGiveawayLocations, validateRuntimeToken } from './app';
 import type { Application, ApplicationOptions } from './app';
 import { loadConfig } from './config';
 import type { Environment } from './config';
 import type { RuntimeLogger } from './events';
 
 export function createConfiguredApplication(env: Environment, options: ApplicationOptions = {}): Application {
+    validateRuntimeToken(env.TOKEN?.trim());
     const config = loadConfig(env);
     const legacyLocations = parseGiveawayLocations(env.GIVEAWAY_LOCATIONS_JSON);
     return createApplication(config, { ...options, legacyLocations });
@@ -63,7 +64,7 @@ export async function main(): Promise<void> {
         await application.start();
     } catch (error) {
         removeHandlers?.();
-        console.error(`[Startup] ${describeRuntimeError(error)}. Check TOKEN, enabled privileged intents, and MongoDB settings before restarting.`);
+        console.error(`[Startup] ${describeRuntimeError(error)}. Check OWNER_ID, TOKEN, enabled privileged intents, and MongoDB settings before restarting.`);
         process.exitCode = 1;
         setTimeout(() => { process.exit(1); }, 1000).unref();
     }

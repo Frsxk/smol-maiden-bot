@@ -15,7 +15,7 @@ function context(prefix = 'sm '): AppContext {
     const commands = [...prefixCommands, hidden];
     return {
         client: new Client({ intents: [] }),
-        config: { ...loadConfig({}), botPrefix: prefix },
+        config: { ...loadConfig({ OWNER_ID: '111111111111111111' }), botPrefix: prefix },
         registry: {
             prefix: commands, slash: slashCommands,
             prefixLookup: new Map(commands.flatMap(command => [command.name, ...command.aliases].map(name => [name, command] as const))),

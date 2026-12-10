@@ -82,7 +82,7 @@ async function fixture() {
     const lifecycle = createLifecycle();
     const ready = Promise.withResolvers<void>();
     const context: AppContext = {
-        client, config: loadConfig({}), registry: { prefix: prefixCommands, slash: [], prefixLookup: new Map(), slashLookup: new Map() },
+        client, config: loadConfig({ OWNER_ID: '111111111111111111' }), registry: { prefix: prefixCommands, slash: [], prefixLookup: new Map(), slashLookup: new Map() },
         lifecycle: {
             track: promise => lifecycle.track(promise),
             registerCleanup(cleanup) {

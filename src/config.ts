@@ -212,7 +212,7 @@ export function loadConfig(env: Environment): BotConfig {
         ...(token === undefined ? {} : { token }),
         ...(MongoPath === undefined ? {} : { MongoPath }),
         botClientID: snowflake(env.BOT_CLIENT_ID ?? '953610843692617788', 'BOT_CLIENT_ID'),
-        ownerID: snowflake(env.OWNER_ID ?? '543313602942337035', 'OWNER_ID'),
+        ownerID: snowflake(env.OWNER_ID, 'OWNER_ID'),
         botPrefix: text(env.BOT_PREFIX ?? 'sm ', 'BOT_PREFIX'),
         embedColor: embedColor as `#${string}`,
         embedFooterText: text(env.EMBED_FOOTER_TEXT ?? 'Made with ❤️ using Discord.js', 'EMBED_FOOTER_TEXT'),

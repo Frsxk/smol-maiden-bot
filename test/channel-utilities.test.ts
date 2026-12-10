@@ -74,7 +74,7 @@ async function fixture(type: ChannelType.GuildText | ChannelType.GuildAnnounceme
         replies.push(options); return message;
     };
     const context: AppContext = {
-        client, config: { ...loadConfig({}), ownerID: OWNER },
+        client, config: loadConfig({ OWNER_ID: OWNER }),
         registry: { prefix: prefixCommands, slash: [], prefixLookup: new Map(), slashLookup: new Map() },
         lifecycle: { track: promise => promise, registerCleanup: () => () => {} },
     };

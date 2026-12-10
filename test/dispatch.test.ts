@@ -46,7 +46,7 @@ function fixture(prefix: readonly PrefixCommand[] = [], commands: readonly Slash
     const client = new Client<true>({ intents: [] });
     client.rest.request = async () => { throw new Error('Unexpected REST request in offline fixture'); };
     const lifecycle = createLifecycle();
-    const context: AppContext = { client, lifecycle, config: loadConfig({}), registry: createCommandRegistry(prefix, commands) };
+    const context: AppContext = { client, lifecycle, config: loadConfig({ OWNER_ID: '999999999999999999' }), registry: createCommandRegistry(prefix, commands) };
     return { client, lifecycle, context };
 }
 

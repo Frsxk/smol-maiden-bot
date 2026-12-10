@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { Client, ClientUser, Events } from 'discord.js';
 import { createApplication, createLifecycle, describeRuntimeError, validateRuntimeToken } from '../src/app';
 import { loadConfig } from '../src/config';
+import { bootstrap } from '../src/index';
 import type { ApplicationOptions } from '../src/app';
 
 class OfflineUser extends ClientUser {
@@ -34,9 +39,38 @@ function fixture() {
         logger: { info() {}, warn(message) { warnings.push(message); }, error(message) { errors.push(message); } },
         drainPermissions: async () => { calls.push('permissions'); },
     };
-    const config = loadConfig({ TOKEN: 'offline-unit-credential' });
+    const config = loadConfig({ TOKEN: 'offline-unit-credential', OWNER_ID: '111111111111111111' });
     return { client, calls, warnings, errors, database, options, config };
 }
+
+test('invalid owner stops bootstrap before database or Discord calls', async () => {
+    for (const owner of [undefined, '', ' ', 'invalid']) {
+        const f = fixture();
+        await assert.rejects(bootstrap({ TOKEN: 'offline-unit-credential', MONGODB: 'mongodb://offline.invalid/unit', OWNER_ID: owner }, f.options), /Invalid configuration: OWNER_ID/);
+        assert.deepEqual(f.calls, []);
+        await f.client.destroy();
+    }
+});
+
+test('startup child reports invalid owner and missing token without reading local dotenv', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'maiden-startup-'));
+    try {
+        const cases = [
+            { env: {}, error: /Set TOKEN to a real bot token/ },
+            { env: { OWNER_ID: '111111111111111111' }, error: /Set TOKEN to a real bot token/ },
+            { env: { TOKEN: 'offline-unit-credential' }, error: /Invalid configuration: OWNER_ID/ },
+            { env: { TOKEN: 'offline-unit-credential', OWNER_ID: 'invalid' }, error: /Invalid configuration: OWNER_ID/ },
+        ];
+        for (const { env, error } of cases) {
+            const result = spawnSync(process.execPath, [require.resolve('../src/index')], {
+                cwd: directory, env: { NODE_ENV: 'test', ...env },
+                encoding: 'utf8', timeout: 6000,
+            });
+            assert.equal(result.status, 1, result.stderr);
+            assert.match(result.stderr, error);
+        }
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+});
 
 test('lifecycle unregister and repeated cleanup are idempotent, including rejected cleanups', async () => {
     const lifecycle = createLifecycle();
