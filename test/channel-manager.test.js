@@ -913,6 +913,18 @@ test('claim reports missing bot permissions before querying the registry', async
     assert.equal(state.createCount, 0);
 });
 
+test('claim refuses bots without Manage Channels before accessing the registry', async () => {
+    const env = fresh();
+    env.botPermissions.delete(MANAGE_CHANNELS);
+    const message = env.message(U1);
+
+    await claim.run(env.client, message, []);
+
+    assert.match(textOf(message), /Manage Channels/);
+    assert.equal(state.queryCount, 0);
+    assert.equal(state.createCount, 0);
+});
+
 test('claim contains an unexpected create failure instead of rejecting', async (t) => {
     muteExpectedErrors(t);
     const env = fresh();

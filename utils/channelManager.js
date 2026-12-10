@@ -207,7 +207,7 @@ function describeApplyFailure(result) {
     if (!result) return 'The channel update failed.';
     switch (result.code) {
         case 'DISCORD_UPDATE_FAILED':
-            return 'Discord rejected the permission update. Check that I have Manage Roles in this channel and try again.';
+            return 'Discord rejected the permission update. Check that I have Manage Channels and Manage Roles in this channel and try again.';
         case 'SAVE_FAILED':
             return result.rolledBack
                 ? 'Discord was updated but saving the channel state failed. The previous permissions were restored; nothing was saved.'

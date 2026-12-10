@@ -36,7 +36,7 @@ Older npm versions run that install script during `npm ci`. Canvas may need your
 
 1. Create an application and bot in the [Discord Developer Portal](https://discord.com/developers/applications).
 2. Under **Bot**, enable **Server Members Intent**, **Presence Intent**, and **Message Content Intent**. The current client requests all three.
-3. Invite the bot using the `bot` and `applications.commands` scopes. Give it the permissions needed for the commands you plan to use. Channel Manager needs **View Channel**, **Send Messages**, and **Manage Roles** to edit channel permission overwrites. Embed replies also need **Embed Links**.
+3. Invite the bot using the `bot` and `applications.commands` scopes. Channel Manager needs **View Channel** and **Send Messages**, plus **Manage Channels** and **Manage Roles** to update permission overwrites in bulk. Embed replies also need **Embed Links**.
 4. Put your token in `.env`. Add `MONGODB` if you want Channel Manager:
 
    ```dotenv

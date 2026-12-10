@@ -10,6 +10,7 @@ const REQUIRED_BOT_PERMISSIONS = [
     ['View Channel', PermissionFlagsBits.ViewChannel],
     ['Send Messages', PermissionFlagsBits.SendMessages],
     ['Manage Roles', PermissionFlagsBits.ManageRoles],
+    ['Manage Channels', PermissionFlagsBits.ManageChannels],
 ];
 
 async function getBotMember(message) {
